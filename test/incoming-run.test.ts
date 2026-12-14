@@ -333,22 +333,30 @@ describe("quarantine", () => {
   }
   const lowScore = { "x-spam-score": ["1"], "authentication-results": ["mx.messagingengine.com; spf=pass; dkim=pass; dmarc=pass"] };
 
-  it("moves mail from a sender you've moved to Spam yourself back to Spam, not quarantine", async () => {
-    const s = qsetup();
+  it("moves mail from a sender you've moved to Spam yourself, or in SPAM_SENDERS, to Spam, not quarantine", async () => {
+    const s = qsetup({ SPAM_SENDERS: "listed.example" });
     await started(s);
     learn(s, "pitch@cold.example");
     const again = arriving(1, "pitch@cold.example", "Quick question", { mailboxIds: { "mb-work-in": true, "mb-archive": true } });
     const sure = arriving(2, "a@scam.example", "Verify your account");
-    s.fake.emails.push(again, sure);
+    const listed = arriving(3, "offers@mail.listed.example", "Big sale");
+    const forged = arriving(4, "ceo@client.example", "Urgent wire", {
+      headers: { "authentication-results": ["mx.messagingengine.com; dmarc=fail policy.published-domain-policy=reject header.from=client.example"] },
+    });
+    s.fake.emails.push(again, sure, listed, forged);
 
-    expect(((await s.go(20)) as WorkReport).incoming).toMatchObject({ flagged: 2, quarantined: 1, movedToSpam: 1 });
+    expect(((await s.go(20)) as WorkReport).incoming).toMatchObject({ flagged: 4, quarantined: 2, movedToSpam: 2 });
     expect(again.mailboxIds).toEqual({ "mb-junk": true, "mb-archive": true });
+    expect(listed.mailboxIds).toEqual({ "mb-junk": true });
+    // DMARC failures and model verdicts below MOVE_TO_SPAM_THRESHOLD are still quarantined.
+    expect(forged.mailboxIds).toEqual({ "mb-q": true });
     expect(sure.mailboxIds).toEqual({ "mb-q": true });
 
     await s.go(35);
     const m = s.notifier.sent[0]!;
-    expect(m.subject).toMatch(/2 possible spam in your mail, 1 moved to Spam, 1 quarantined/);
-    expect(m.text).toMatch(/MOVED TO SPAM \(1\)[\s\S]*Work\/Inbox → Spam[\s\S]*moved mail from this sender to Spam[\s\S]*MOVED TO QUARANTINE \(1\)[\s\S]*Inbox → Quarantine/);
+    expect(m.subject).toMatch(/4 possible spam in your mail, 2 moved to Spam, 2 quarantined/);
+    expect(m.text).toMatch(/matches SPAM_SENDERS "listed.example"/);
+    expect(m.text).toMatch(/MOVED TO SPAM \(2\)[\s\S]*Work\/Inbox → Spam[\s\S]*moved mail from this sender to Spam[\s\S]*MOVED TO QUARANTINE \(2\)[\s\S]*Inbox → Quarantine/);
     expect(m.text).toMatch(/check the messages moved to Spam/);
   });
 

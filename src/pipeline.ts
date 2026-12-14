@@ -1159,10 +1159,11 @@ function pruneRecent(inc: IncomingState): boolean {
 /**
  * With QUARANTINE_MAILBOX set, move the clearest finds out of the checked
  * folders: facts always, model verdicts at QUARANTINE_THRESHOLD or above, at
- * most MAX_QUARANTINE_PER_DAY. Two kinds go to Spam instead of quarantine: a
- * sender you've moved to Spam yourself before (your judgement, so it goes
- * where you put theirs), and a model verdict at MOVE_TO_SPAM_THRESHOLD or
- * above. Marks each find moved or not. Returns how many went where. A failure
+ * most MAX_QUARANTINE_PER_DAY. Your own judgement goes to Spam instead of
+ * quarantine: a sender you've moved to Spam yourself before, or one in
+ * SPAM_SENDERS. So does a model verdict at MOVE_TO_SPAM_THRESHOLD or above.
+ * Only a DMARC-policy failure, which a mailing list or forwarder can cause on
+ * real mail, and other model verdicts are quarantined. Marks each find moved or not. Returns how many went where. A failure
  * is recorded; the finds are still reported.
  */
 async function quarantineFinds(
@@ -1178,7 +1179,7 @@ async function quarantineFinds(
   const none = { quarantined: 0, movedToSpam: 0 };
   if (!config.quarantineMailbox || ctx.opts.readOnly || config.dryRun) return none;
   const toSpam = (f: IncomingFind) =>
-    f.basis === "your-spam-sender" || (f.basis === "model" && config.moveToSpamThreshold !== null && (f.pSpam ?? 0) >= config.moveToSpamThreshold);
+    f.basis === "your-spam-sender" || f.basis === "spam-sender" || (f.basis === "model" && config.moveToSpamThreshold !== null && (f.pSpam ?? 0) >= config.moveToSpamThreshold);
   const eligible = finds.filter((f) => f.basis !== "model" || (f.pSpam ?? 0) >= config.quarantineThreshold || toSpam(f));
   if (!eligible.length) return none;
   try {

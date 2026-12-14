@@ -99,7 +99,7 @@
     "QUARANTINE_MAILBOX": "",
     "QUARANTINE_THRESHOLD": "0.9",
     // Model finds at or above this P(spam) go to Spam instead of quarantine.
-    // Senders you've moved to Spam yourself always do. Empty = never.
+    // SPAM_SENDERS and senders you've moved to Spam yourself always do. Empty = never.
     "MOVE_TO_SPAM_THRESHOLD": "",
     "MAX_QUARANTINE_PER_DAY": "20",
 

@@ -528,7 +528,7 @@ Two lists say what a sender is, wherever their mail lands:
 | | In Spam | In your other folders ([incoming check](#checking-incoming-mail)) |
 |---|---|---|
 | `TRUSTED_SENDERS`: real mail | always listed in the digest | never flagged |
-| `SPAM_SENDERS`: spam | never listed in the digest | always flagged, and [quarantined](#quarantine-optional) if that's on |
+| `SPAM_SENDERS`: spam | never listed in the digest | always flagged, and moved to Spam if [quarantine](#quarantine-optional) is on |
 
 Both take comma-separated sender patterns. Matching ignores case:
 
@@ -644,10 +644,12 @@ What moves, and the limits:
 - **Facts always**: a DMARC failure from a domain that says to quarantine or reject such mail,
   a sender you've moved to Spam yourself before, or a sender in `SPAM_SENDERS`.
 - **Back to Spam, not quarantine**: mail from a sender you've moved to Spam yourself before goes
-  where you put theirs. With `MOVE_TO_SPAM_THRESHOLD` set (for example `0.9`), so does a model
-  verdict at or above it. Everything else that moves goes to `QUARANTINE_MAILBOX`. fastspam
-  never learns a sender from mail it moved to Spam itself, so a model's mistake doesn't become
-  a rule. If a sender keeps being moved and you want their mail, add them to `TRUSTED_SENDERS`.
+  where you put theirs, and so does mail from a sender in `SPAM_SENDERS`. With
+  `MOVE_TO_SPAM_THRESHOLD` set (for example `0.9`), so does a model verdict at or above it.
+  Everything else that moves goes to `QUARANTINE_MAILBOX`: DMARC failures (mailing lists and
+  forwarding can break DMARC on real mail) and other model verdicts. fastspam never learns a
+  sender from mail it moved to Spam itself, so a model's mistake doesn't become a rule. If a
+  sender keeps being moved and you want their mail, add them to `TRUSTED_SENDERS`.
 - **Model verdicts at `QUARANTINE_THRESHOLD` (0.9) or above.** This is stricter than
   `INCOMING_THRESHOLD` on purpose: moving mail out of sight should take more certainty than
   mentioning it. Unlike [rescuing](#rescuing-optional), quarantine acts on a model's judgement
