@@ -25,3 +25,5 @@ EMAIL_TO=you@example.com
 # INCOMING_SKIP_READ=true
 # Move the clearest finds here (needs FASTMAIL_WRITE_TOKEN):
 # QUARANTINE_MAILBOX=Quarantine
+# ...and the surest of them (model P(spam) at or above this) to Spam instead:
+# MOVE_TO_SPAM_THRESHOLD=0.9

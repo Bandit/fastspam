@@ -90,7 +90,7 @@ describe("incoming check", () => {
 
     const r = (await s.go(20)) as WorkReport;
     expect(r.kind).toBe("work");
-    expect(r.incoming).toEqual({ checked: 5, settledByFact: 2, sentToModel: 2, modelCalls: 1, flagged: 2, quarantined: 0 });
+    expect(r.incoming).toEqual({ checked: 5, settledByFact: 2, sentToModel: 2, modelCalls: 1, flagged: 2, quarantined: 0, movedToSpam: 0 });
     // Only the cold senders reached the model, framed as incoming mail.
     const payload = String(s.ai.calls[0]!.input.input ?? s.ai.calls[0]!.input.state);
     expect([...payloadMessages(payload).values()].map((m) => m.from_address).sort()).toEqual(["news@letters.example", "security@account-verify.example"]);
@@ -322,6 +322,55 @@ describe("quarantine", () => {
     // The flagged one alone would wait until 70; the quarantined one brings it forward.
     expect(await s.go(25)).toMatchObject({ kind: "incoming-report", sent: true, listed: 2 });
     expect(s.notifier.sent[1]!.subject).toMatch(/2 possible spam in your mail, 1 quarantined/);
+  });
+
+  const indexKey = (s: ReturnType<typeof setup>) => (s.env.FASTSPAM_STATE as unknown as MemoryKV).store;
+  /** As if the Spam sweep had learned these senders from mail you moved there. */
+  function learn(s: ReturnType<typeof setup>, ...senders: string[]) {
+    const index = JSON.parse(indexKey(s).get("index")!);
+    index.movedToSpam = Object.fromEntries(senders.map((a) => [a, { seen: T0.getTime(), received: T0.getTime() }]));
+    indexKey(s).set("index", JSON.stringify(index));
+  }
+  const lowScore = { "x-spam-score": ["1"], "authentication-results": ["mx.messagingengine.com; spf=pass; dkim=pass; dmarc=pass"] };
+
+  it("moves mail from a sender you've moved to Spam yourself back to Spam, not quarantine", async () => {
+    const s = qsetup();
+    await started(s);
+    learn(s, "pitch@cold.example");
+    const again = arriving(1, "pitch@cold.example", "Quick question", { mailboxIds: { "mb-work-in": true, "mb-archive": true } });
+    const sure = arriving(2, "a@scam.example", "Verify your account");
+    s.fake.emails.push(again, sure);
+
+    expect(((await s.go(20)) as WorkReport).incoming).toMatchObject({ flagged: 2, quarantined: 1, movedToSpam: 1 });
+    expect(again.mailboxIds).toEqual({ "mb-junk": true, "mb-archive": true });
+    expect(sure.mailboxIds).toEqual({ "mb-q": true });
+
+    await s.go(35);
+    const m = s.notifier.sent[0]!;
+    expect(m.subject).toMatch(/2 possible spam in your mail, 1 moved to Spam, 1 quarantined/);
+    expect(m.text).toMatch(/MOVED TO SPAM \(1\)[\s\S]*Work\/Inbox → Spam[\s\S]*moved mail from this sender to Spam[\s\S]*MOVED TO QUARANTINE \(1\)[\s\S]*Inbox → Quarantine/);
+    expect(m.text).toMatch(/check the messages moved to Spam/);
+  });
+
+  it("with MOVE_TO_SPAM_THRESHOLD, moves sure model finds to Spam, and never learns their senders", async () => {
+    const s = qsetup({ MOVE_TO_SPAM_THRESHOLD: "0.9", QUARANTINE_THRESHOLD: "0.75" });
+    await started(s);
+    const sure = arriving(1, "a@scam.example", "Verify your account", { headers: lowScore }); // 0.95
+    const unsure = arriving(2, "b@scam.example", "Account suspended", { headers: lowScore }); // 0.8
+    // Mail you moved to Spam yourself, which the sweep should learn from.
+    const yours = arriving(-600, "pitch@cold.example", "We are live", { mailboxIds: { "mb-junk": true }, headers: lowScore });
+    s.fake.emails.push(sure, unsure, yours);
+
+    expect(((await s.go(20)) as WorkReport).incoming).toMatchObject({ flagged: 2, quarantined: 1, movedToSpam: 1 });
+    expect(sure.mailboxIds).toEqual({ "mb-junk": true });
+    expect(unsure.mailboxIds).toEqual({ "mb-q": true });
+    expect(jobOf(s.env).incoming!.spamMoves).toEqual([sure.id]);
+    expect((await s.go(35)).kind).toBe("incoming-report");
+    expect(s.notifier.sent[0]!.text).toMatch(/MOVED TO SPAM \(1\)[\s\S]*95% likely spam/);
+
+    // A full pass of the Spam sweep, on quiet runs hours later.
+    for (const m of [400, 415, 430, 445]) await s.go(m);
+    expect(Object.keys(JSON.parse(indexKey(s).get("index")!).movedToSpam ?? {})).toEqual(["pitch@cold.example"]);
   });
 
   it("records a failure and still reports when the write token is missing", async () => {

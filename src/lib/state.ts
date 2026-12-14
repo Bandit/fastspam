@@ -83,9 +83,9 @@ export interface IncomingFind {
   detail: string;
   /** P(spam) from the model. */
   pSpam?: number;
-  /** Moved to this mailbox (QUARANTINE_MAILBOX). */
+  /** Moved to this mailbox: QUARANTINE_MAILBOX, or Spam. */
   movedTo?: string;
-  /** Why it was eligible for quarantine but not moved. */
+  /** Why it was eligible to be moved but wasn't. */
   notMoved?: string;
 }
 
@@ -97,6 +97,8 @@ export interface IncomingStats {
   flagged: number;
   /** Absent in state saved before quarantine existed. */
   quarantined?: number;
+  /** Moved to Spam rather than quarantined. Absent in older state. */
+  movedToSpam?: number;
 }
 
 /** The incoming check (experimental): its own position, finds and stats. */
@@ -124,12 +126,18 @@ export interface IncomingState {
   stats: IncomingStats;
   /** Since the last weekly digest. */
   week: IncomingStats;
-  /** Messages quarantined on `day` (UTC date), for MAX_QUARANTINE_PER_DAY. */
+  /** Messages quarantined or moved to Spam on `day` (UTC date), for MAX_QUARANTINE_PER_DAY. */
   quarantine?: { day: string; count: number };
+  /**
+   * Ids of messages fastspam moved to Spam, newest last (capped). The Spam
+   * sweep skips them: they were fastspam's judgement, not yours, so their
+   * senders aren't learned from them.
+   */
+  spamMoves?: string[];
 }
 
 export function emptyIncomingStats(): IncomingStats {
-  return { checked: 0, settledByFact: 0, sentToModel: 0, modelCalls: 0, flagged: 0, quarantined: 0 };
+  return { checked: 0, settledByFact: 0, sentToModel: 0, modelCalls: 0, flagged: 0, quarantined: 0, movedToSpam: 0 };
 }
 
 export interface JobState {

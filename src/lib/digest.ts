@@ -27,7 +27,7 @@ export interface RunStats {
   /** Finds left out because you'd read them and left them in Spam (SPAM_SKIP_READ). */
   readInSpam?: number;
   /** The incoming check's week, when it is switched on. */
-  incoming?: { checked: number; flagged: number; quarantined: number };
+  incoming?: { checked: number; flagged: number; quarantined: number; movedToSpam?: number };
 }
 
 /** Everything the digest needs about a find; a full Suspect fits too. */
@@ -150,10 +150,10 @@ export function renderDigest(input: DigestInput): Message | null {
     lines.push(`${stats.leftSpam} earlier find${stats.leftSpam === 1 ? " has" : "s have"} already left Spam and ${stats.leftSpam === 1 ? "isn't" : "aren't"} listed.`);
   }
   if (stats.incoming) {
-    const { checked, flagged, quarantined } = stats.incoming;
+    const { checked, flagged, quarantined, movedToSpam } = stats.incoming;
     lines.push(
       `Incoming check: ${checked} new message${checked === 1 ? "" : "s"} checked, ${flagged} flagged as possible spam` +
-        `${quarantined ? `, ${quarantined} moved to quarantine` : ""} (listed in the incoming reports).`,
+        `${quarantined ? `, ${quarantined} moved to quarantine` : ""}${movedToSpam ? `, ${movedToSpam} moved to Spam` : ""} (listed in the incoming reports).`,
     );
   }
   if (stats.readInSpam) {

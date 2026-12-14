@@ -262,6 +262,6 @@ describe("digest append", () => {
 describe("quarantine (the incoming check's one write)", () => {
   it("refuses a quarantine folder that is also a checked folder", async () => {
     const { quarantine } = await import("../src/jmap/quarantine.ts");
-    await expect(quarantine(client(new FakeJmap(), "write-token"), ["M1"], { fromIds: ["mb-inbox"], quarantineId: "mb-inbox", max: 5 })).rejects.toThrow(/must not be one of/);
+    await expect(quarantine(client(new FakeJmap(), "write-token"), [{ id: "M1", to: "mb-inbox" }], { fromIds: ["mb-inbox"], max: 5 })).rejects.toThrow(/must not be one of/);
   });
 });

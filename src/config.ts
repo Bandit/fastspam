@@ -85,7 +85,12 @@ export interface Config {
   quarantineMailbox: string;
   /** Model finds are moved only at or above this P(spam); facts always are. */
   quarantineThreshold: number;
-  /** Most messages quarantined per day (UTC). */
+  /**
+   * Model finds at or above this P(spam) are moved to Spam instead of
+   * QUARANTINE_MAILBOX. null = off: model finds are only ever quarantined.
+   */
+  moveToSpamThreshold: number | null;
+  /** Most messages quarantined (or moved to Spam) per day (UTC). */
   maxQuarantinePerDay: number;
 
   correspondentMax: number;
@@ -229,6 +234,7 @@ export function loadConfig(env: Env): Config {
     incomingReportMinutes: clamp(Math.floor(num(env.INCOMING_REPORT_MINUTES, 60)), 15, 10_080),
     quarantineMailbox: str(env.QUARANTINE_MAILBOX),
     quarantineThreshold: clamp(num(env.QUARANTINE_THRESHOLD, 0.9), 0.5, 1),
+    moveToSpamThreshold: optionalNum(env.MOVE_TO_SPAM_THRESHOLD) === null ? null : clamp(optionalNum(env.MOVE_TO_SPAM_THRESHOLD)!, 0.5, 1),
     maxQuarantinePerDay: clamp(Math.floor(num(env.MAX_QUARANTINE_PER_DAY, 20)), 0, 1000),
 
     correspondentMax: clamp(Math.floor(num(env.CORRESPONDENT_MAX, 5000)), 100, 100_000),

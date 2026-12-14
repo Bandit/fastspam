@@ -112,6 +112,8 @@ const AUTO_READ_CHECK_MS = 6 * 60 * MINUTE;
 const SPAM_SENDER_RECENT_MS = 20 * DAY;
 const SPAM_SENDER_KEEP_MS = 365 * DAY;
 const MAX_SPAM_SENDERS = 5000;
+/** Ids of messages fastspam moved to Spam, kept so the sweep doesn't learn from them. */
+const MAX_SPAM_MOVES = 1000;
 
 export interface RunOptions {
   fetchImpl?: FetchImpl;
@@ -150,7 +152,7 @@ export interface WorkReport {
   /** FASTMAIL_LINK_TEMPLATE applied to a reviewed message, so the preview can check it opens. */
   sampleLink?: string;
   /** The incoming check, when INCOMING_MAILBOXES is set and it ran. */
-  incoming?: { checked: number; settledByFact: number; sentToModel: number; modelCalls: number; flagged: number; quarantined: number };
+  incoming?: { checked: number; settledByFact: number; sentToModel: number; modelCalls: number; flagged: number; quarantined: number; movedToSpam: number };
 }
 
 export interface DigestReport {
@@ -801,10 +803,12 @@ async function sweepSpam(
   const self = new Set(index.self);
   const learned = (index.movedToSpam ??= {});
   const loopStart = Date.parse(sw.loopStartedAt);
+  // Mail the incoming check moved to Spam was fastspam's judgement, not yours.
+  const ours = new Set(job.incoming?.spamMoves ?? []);
   let indexChanged = false;
   for (const r of rows) {
     const c = toCandidate(r, config);
-    if (!c.fromEmail || self.has(c.fromEmail) || c.auth.dmarc === "fail") continue;
+    if (ours.has(c.id) || !c.fromEmail || self.has(c.fromEmail) || c.auth.dmarc === "fail") continue;
     if (c.spamScore === null || c.spamScore >= config.spamFilterThreshold) continue;
     const received = Date.parse(c.receivedAt) || now.getTime();
     const known = learned[c.fromEmail];
@@ -890,7 +894,7 @@ async function sendDigest(ctx: Context, job: JobState, now: Date): Promise<Diges
     leftSpam,
     readInSpam,
     ...(config.incomingMailboxes.length && job.incoming
-      ? { incoming: { checked: job.incoming.week.checked, flagged: job.incoming.week.flagged, quarantined: job.incoming.week.quarantined ?? 0 } }
+      ? { incoming: { checked: job.incoming.week.checked, flagged: job.incoming.week.flagged, quarantined: job.incoming.week.quarantined ?? 0, movedToSpam: job.incoming.week.movedToSpam ?? 0 } }
       : {}),
   };
   const linker = makeLinker(config.linkTemplate, { accountId: session.accountId, mailboxId: junk.id, mailboxName: junk.name });
@@ -955,6 +959,8 @@ function newIncoming(key: string, cursor: string, now: Date, previous?: Incoming
     ...(previous?.lastReportAt ? { lastReportAt: previous.lastReportAt } : {}),
     stats: emptyIncomingStats(),
     week: previous?.week ?? emptyIncomingStats(),
+    ...(previous?.quarantine ? { quarantine: previous.quarantine } : {}),
+    ...(previous?.spamMoves ? { spamMoves: previous.spamMoves } : {}),
   };
 }
 
@@ -1113,9 +1119,12 @@ async function checkIncoming(
     s.modelCalls += calls;
     s.flagged += flagged.length;
   }
-  const quarantined = await quarantineFinds(ctx, inc, b, folders, flagged, now, report);
-  for (const s of [inc.stats, inc.week]) s.quarantined = (s.quarantined ?? 0) + quarantined;
-  report.incoming = { checked: checked.length, settledByFact: settledHere, sentToModel, modelCalls: calls, flagged: flagged.length, quarantined };
+  const { quarantined, movedToSpam } = await quarantineFinds(ctx, inc, b, folders, flagged, now, report);
+  for (const s of [inc.stats, inc.week]) {
+    s.quarantined = (s.quarantined ?? 0) + quarantined;
+    s.movedToSpam = (s.movedToSpam ?? 0) + movedToSpam;
+  }
+  report.incoming = { checked: checked.length, settledByFact: settledHere, sentToModel, modelCalls: calls, flagged: flagged.length, quarantined, movedToSpam };
 
   const pendingIds = new Set(inc.pending.map((p) => p.candidate.id));
   for (const f of flagged) {
@@ -1150,8 +1159,11 @@ function pruneRecent(inc: IncomingState): boolean {
 /**
  * With QUARANTINE_MAILBOX set, move the clearest finds out of the checked
  * folders: facts always, model verdicts at QUARANTINE_THRESHOLD or above, at
- * most MAX_QUARANTINE_PER_DAY. Marks each find moved or not. Returns how many
- * were moved. A failure is recorded; the finds are still reported.
+ * most MAX_QUARANTINE_PER_DAY. Two kinds go to Spam instead of quarantine: a
+ * sender you've moved to Spam yourself before (your judgement, so it goes
+ * where you put theirs), and a model verdict at MOVE_TO_SPAM_THRESHOLD or
+ * above. Marks each find moved or not. Returns how many went where. A failure
+ * is recorded; the finds are still reported.
  */
 async function quarantineFinds(
   ctx: Context,
@@ -1161,11 +1173,14 @@ async function quarantineFinds(
   finds: IncomingFind[],
   now: Date,
   report: WorkReport,
-): Promise<number> {
+): Promise<{ quarantined: number; movedToSpam: number }> {
   const { config, env, budget } = ctx;
-  if (!config.quarantineMailbox || ctx.opts.readOnly || config.dryRun) return 0;
-  const eligible = finds.filter((f) => f.basis !== "model" || (f.pSpam ?? 0) >= config.quarantineThreshold);
-  if (!eligible.length) return 0;
+  const none = { quarantined: 0, movedToSpam: 0 };
+  if (!config.quarantineMailbox || ctx.opts.readOnly || config.dryRun) return none;
+  const toSpam = (f: IncomingFind) =>
+    f.basis === "your-spam-sender" || (f.basis === "model" && config.moveToSpamThreshold !== null && (f.pSpam ?? 0) >= config.moveToSpamThreshold);
+  const eligible = finds.filter((f) => f.basis !== "model" || (f.pSpam ?? 0) >= config.quarantineThreshold || toSpam(f));
+  if (!eligible.length) return none;
   try {
     const box = findMailbox(b.mailboxes, config.quarantineMailbox, "QUARANTINE_MAILBOX");
     const today = now.toISOString().slice(0, 10);
@@ -1174,23 +1189,30 @@ async function quarantineFinds(
     if ((await writer.session()).accountId !== b.session.accountId) {
       throw new Error("FASTMAIL_WRITE_TOKEN belongs to a different account than FASTMAIL_TOKEN");
     }
-    const result = await quarantine(writer, eligible.map((f) => f.candidate.id), {
-      fromIds: folders.map((m) => m.id),
-      quarantineId: box.id,
-      max: Math.max(0, config.maxQuarantinePerDay - inc.quarantine.count),
-    });
+    const dest = new Map(eligible.map((f) => [f.candidate.id, toSpam(f) ? b.junk.id : box.id]));
+    const result = await quarantine(
+      writer,
+      eligible.map((f) => ({ id: f.candidate.id, to: dest.get(f.candidate.id)! })),
+      { fromIds: folders.map((m) => m.id), max: Math.max(0, config.maxQuarantinePerDay - inc.quarantine.count) },
+    );
     const moved = new Set(result.moved);
     const skipped = new Map(result.skipped.map((s) => [s.id, s.reason]));
+    const out = { quarantined: 0, movedToSpam: 0 };
     for (const f of eligible) {
-      if (moved.has(f.candidate.id)) f.movedTo = box.id;
-      else if (skipped.has(f.candidate.id)) f.notMoved = skipped.get(f.candidate.id);
+      if (moved.has(f.candidate.id)) {
+        f.movedTo = dest.get(f.candidate.id)!;
+        if (f.movedTo === b.junk.id) {
+          out.movedToSpam++;
+          inc.spamMoves = [...(inc.spamMoves ?? []), f.candidate.id].slice(-MAX_SPAM_MOVES);
+        } else out.quarantined++;
+      } else if (skipped.has(f.candidate.id)) f.notMoved = skipped.get(f.candidate.id);
     }
     inc.quarantine.count += moved.size;
-    return moved.size;
+    return out;
   } catch (err) {
     report.failures.push(`quarantine failed: ${errorMessage(err)}`);
     for (const f of eligible) f.notMoved = "quarantine failed";
-    return 0;
+    return none;
   }
 }
 
@@ -1241,6 +1263,7 @@ async function sendIncomingReport(ctx: Context, job: JobState, now: Date): Promi
     };
     report.message = renderIncomingReport({
       finds,
+      spamId: b.junk.id,
       stats: inc.stats,
       since: new Date(inc.periodStart),
       now,

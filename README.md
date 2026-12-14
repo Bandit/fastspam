@@ -17,7 +17,7 @@ to run: see [What it costs](#what-it-costs).
 **By default it never changes your mail.** It scans with a Fastmail token that has
 *Read-only access*, so Fastmail itself stops it from changing anything. If you want, it can
 move the clearest cases out of Spam (see [Rescuing](#rescuing-optional)), or move spam that got
-through into a quarantine folder (see [Quarantine](#quarantine-optional)).
+through into a quarantine folder or back to Spam (see [Quarantine](#quarantine-optional)).
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Bandit/fastspam)
 
@@ -76,7 +76,9 @@ threshold, so a message in Spam that scores lower got there because you (or one 
 put it there, and fastspam won't argue with you about it. It also remembers who sent it: a
 sweep through Spam on quiet runs learns the senders of mail you moved there, and their later
 mail is never reported, even when the filter files it (rule 9), and is flagged if it gets
-through to your inbox (see [Checking incoming mail](#checking-incoming-mail)). That is the
+through to your inbox (see [Checking incoming mail](#checking-incoming-mail)), and moved to Spam
+if [quarantine](#quarantine-optional) is on. Mail that fastspam moved to Spam itself is never
+learned from: only your own moves count. That is the
 nearest fastspam can get to your Fastmail block list, which the API doesn't expose. A forged
 From (failed DMARC) is never learned. If you move that mail back out of Spam within a few
 weeks, the sender is forgotten again on the next sweep. Rules 3 and 9 need
@@ -501,10 +503,11 @@ These go in `vars` in `wrangler.jsonc`.
 | `INCOMING_MAILBOXES` | empty | folders to check for spam that got through; see [Checking incoming mail](#checking-incoming-mail) |
 | `INCOMING_SKIP_READ` | `false` | don't check messages already marked read |
 | `INCOMING_THRESHOLD` | `0.7` | minimum P(spam) for the model to flag an incoming message |
-| `INCOMING_REPORT_MINUTES` | `60` | at most one incoming report per this many minutes (15 once something is quarantined) |
+| `INCOMING_REPORT_MINUTES` | `60` | at most one incoming report per this many minutes (15 once something is moved) |
 | `QUARANTINE_MAILBOX` | empty | move flagged incoming mail here; see [Quarantine](#quarantine-optional) |
 | `QUARANTINE_THRESHOLD` | `0.9` | minimum P(spam) for a model verdict to move mail; facts always do |
-| `MAX_QUARANTINE_PER_DAY` | `20` | most messages quarantined per day (UTC) |
+| `MOVE_TO_SPAM_THRESHOLD` | empty | model verdicts at or above this P(spam) go to Spam instead of quarantine; empty = never |
+| `MAX_QUARANTINE_PER_DAY` | `20` | most messages quarantined or moved to Spam per day (UTC) |
 | `CORRESPONDENT_MAX` | `5000` | addresses kept in the index (most recent first) |
 | `SEND_WHEN_EMPTY` | `true` | send an "all clear" digest when there is nothing to report |
 | `SUBREQUEST_BUDGET` | `45` | subrequests per run; raise on Workers Paid |
@@ -640,22 +643,30 @@ What moves, and the limits:
 
 - **Facts always**: a DMARC failure from a domain that says to quarantine or reject such mail,
   a sender you've moved to Spam yourself before, or a sender in `SPAM_SENDERS`.
+- **Back to Spam, not quarantine**: mail from a sender you've moved to Spam yourself before goes
+  where you put theirs. With `MOVE_TO_SPAM_THRESHOLD` set (for example `0.9`), so does a model
+  verdict at or above it. Everything else that moves goes to `QUARANTINE_MAILBOX`. fastspam
+  never learns a sender from mail it moved to Spam itself, so a model's mistake doesn't become
+  a rule. If a sender keeps being moved and you want their mail, add them to `TRUSTED_SENDERS`.
 - **Model verdicts at `QUARANTINE_THRESHOLD` (0.9) or above.** This is stricter than
   `INCOMING_THRESHOLD` on purpose: moving mail out of sight should take more certainty than
   mentioning it. Unlike [rescuing](#rescuing-optional), quarantine acts on a model's judgement
   by default, because almost all spam that gets through is only recognisable that way. If you'd
   rather it moved only on facts, set `QUARANTINE_THRESHOLD=1`.
-- **At most `MAX_QUARANTINE_PER_DAY` (20)** messages a day. The rest stay where they are and the
-  report says why.
-- The destination is the one folder you configured; a model never chooses it, and it can't be
-  one of `INCOMING_MAILBOXES`.
+- **At most `MAX_QUARANTINE_PER_DAY` (20)** messages a day, to quarantine and Spam together. The
+  rest stay where they are and the report says why.
+- The only destinations are the folder you configured and your Spam folder. A model never
+  names a folder, and the quarantine folder can't be one of `INCOMING_MAILBOXES`.
 - Each message is checked again first and skipped unless it's still in one of the checked
   folders. Only that membership changes: it's removed from the checked folder and added to
-  the quarantine folder. Other folders and its flags are left alone. Nothing is deleted.
+  its destination. Other folders and its flags are left alone. Nothing is deleted.
 - `DRY_RUN=true` never moves anything.
 
-Pick a dedicated folder rather than Spam: Spam is deleted automatically, and fastspam's Spam
-review would then look at the same messages again.
+The report lists what was moved to Spam first, then what was quarantined, each with a link, and
+goes out within 15 minutes. Move anything real back before Spam is emptied (30 days by default).
+
+Pick a dedicated folder rather than Spam for `QUARANTINE_MAILBOX`: Spam is deleted
+automatically, so `MOVE_TO_SPAM_THRESHOLD` is the way to send only the surest finds there.
 
 **Training Fastmail's filter.** Each Fastmail folder has a setting, off by default, to "Scan this
 folder daily and learn any new messages" as spam or as not spam. Turned on for the quarantine
@@ -819,7 +830,8 @@ any of them is reliable.
   `openai/decisions` send this data, through AI Gateway, to Google or OpenAI.
 - **In your KV namespace**: the addresses you've sent mail to and, separately, the ones you
   started a conversation with, each with the date you last did, and your own sending addresses.
-  Also the addresses of senders whose mail you moved to Spam yourself.
+  Also the addresses of senders whose mail you moved to Spam yourself, and the ids of
+  messages fastspam moved to Spam (so they aren't mistaken for yours).
   Also how far the review of Sent and Spam (and any incoming check) has got, and the finds
   waiting for the next digest or incoming report (sender, subject, date and reason for each,
   as the report will show them).
